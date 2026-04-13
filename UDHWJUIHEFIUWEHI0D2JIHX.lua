@@ -82,82 +82,11 @@
 	end
 
 	local g = getinfo or debug.getinfo
+	local d = false
 	local h = {}
 	local x, y
-	local function noVirtualize(callback)
-		if typeof(callback) ~= "function" then
-			return callback
-		end
-
-		local macroFn = nil
-		if typeof(getrenv) == "function" then
-			local ok, env = pcall(getrenv)
-			if ok and typeof(env) == "table" then
-				macroFn = rawget(env, "LPH_NO_VIRTUALIZE")
-			end
-		end
-
-		if typeof(macroFn) == "function" then
-			local ok, wrapped = pcall(macroFn, callback)
-			if ok and typeof(wrapped) == "function" then
-				return wrapped
-			end
-		end
-
-		return callback
-	end
-
-	local function noUpvalues(callback)
-		if typeof(callback) ~= "function" then
-			return callback
-		end
-
-		local macroFn = nil
-		if typeof(getrenv) == "function" then
-			local ok, env = pcall(getrenv)
-			if ok and typeof(env) == "table" then
-				macroFn = rawget(env, "LPH_NO_UPVALUES")
-			end
-		end
-
-		if typeof(macroFn) == "function" then
-			local ok, wrapped = pcall(macroFn, callback)
-			if ok and typeof(wrapped) == "function" then
-				return wrapped
-			end
-		end
-
-		return callback
-	end
 	getgenv().__CRONIX_RUNTIME_TOKEN = (tonumber(getgenv().__CRONIX_RUNTIME_TOKEN) or 0) + 1
 	local CRONIX_RUNTIME_TOKEN = getgenv().__CRONIX_RUNTIME_TOKEN
-	local PERFORMANCE_MODE = true
-	local USE_HOOK_BYPASS = true
-	local ENABLE_FLIGHT_CAMERA_SHAKE = true
-	local ENABLE_INDEX_REMOTE_HOOK = true
-	local REMOTE_RESOLVE_INTERVAL = PERFORMANCE_MODE and 1.25 or 0.35
-	local lastRemoteResolveAt = 0
-
-	local function disconnectGlobalConnection(key)
-		local env = getgenv()
-		local conn = env[key]
-		if conn and conn.Disconnect then
-			pcall(function()
-				conn:Disconnect()
-			end)
-		end
-		env[key] = nil
-	end
-
-	-- Prevent connection stacking across loader re-executions.
-	disconnectGlobalConnection("__CRONIX_FLOAT_ANIM_CONN")
-	disconnectGlobalConnection("__CRONIX_FLIGHT_RESET_CONN")
-	disconnectGlobalConnection("__CRONIX_FLIGHT_KEY_CONN")
-	disconnectGlobalConnection("__CRONIX_TIMMY_ATTACK_GUARD_CONN")
-	pcall(function()
-		game:GetService("RunService"):UnbindFromRenderStep("CronixFlightBoostShake")
-	end)
-
 	local old_nc
 	local old_idx
 	local o_info
@@ -645,29 +574,20 @@
 		}
 	end
 
-	local function tryResolveRemotes(nonBlocking)
+	local function tryResolveRemotes()
 		local eventsFolder = safeFindFirstChild(ReplicatedStorage, "Events")
 		if not eventsFolder then
 			return
 		end
 		if (not UpdateSpeed) or (not UpdateSpeed.Parent) then
-			if nonBlocking then
-				UpdateSpeed = safeFindFirstChild(eventsFolder, UPDATE_SPEED_REMOTE_NAME)
-			else
-				UpdateSpeed = safeFindFirstChild(eventsFolder, UPDATE_SPEED_REMOTE_NAME) or eventsFolder:WaitForChild(UPDATE_SPEED_REMOTE_NAME, 2)
-			end
+			UpdateSpeed = safeFindFirstChild(eventsFolder, UPDATE_SPEED_REMOTE_NAME) or eventsFolder:WaitForChild(UPDATE_SPEED_REMOTE_NAME, 2)
 		end
 		if (not RunMultiplier) or (not RunMultiplier.Parent) then
-			if nonBlocking then
-				RunMultiplier = safeFindFirstChild(eventsFolder, "RunMultiplier")
-			else
-				RunMultiplier = safeFindFirstChild(eventsFolder, "RunMultiplier") or eventsFolder:WaitForChild("RunMultiplier", 2)
-			end
+			RunMultiplier = safeFindFirstChild(eventsFolder, "RunMultiplier") or eventsFolder:WaitForChild("RunMultiplier", 2)
 		end
 		if (not TakeDamageRemote) or (not TakeDamageRemote.Parent) then
 			TakeDamageRemote = safeFindFirstChild(eventsFolder, "TakeDamage")
 		end
-		lastRemoteResolveAt = os.clock()
 	end
 
 	local function isClientErrorTelemetry(self, ...)
@@ -697,15 +617,9 @@
 		if typeof(self) ~= "Instance" then
 			return false
 		end
-		if not self:IsA("RemoteEvent") and not self:IsA("RemoteFunction") then
-			return false
-		end
 
 		if (not UpdateSpeed) or (not UpdateSpeed.Parent) or (not RunMultiplier) or (not RunMultiplier.Parent) or (not TakeDamageRemote) or (not TakeDamageRemote.Parent) then
-			local now = os.clock()
-			if (now - lastRemoteResolveAt) >= REMOTE_RESOLVE_INTERVAL then
-				tryResolveRemotes(true)
-			end
+			tryResolveRemotes()
 		end
 
 		if self == UpdateSpeed or self.Name == UPDATE_SPEED_REMOTE_NAME then
@@ -750,30 +664,32 @@
 			return
 		end
 
-		local prevNamecall
-		prevNamecall = hookmetamethod(game, "__namecall", newcclosure(noUpvalues(noVirtualize(function(self, ...)
-			local method = getnamecallmethod()
-			if shouldBlockRemote(self, method, ...) then
-				return nil
-			end
-			return prevNamecall(self, ...)
-		end))))
-		old_nc = prevNamecall
-		remoteHookState.namecall = true
+		pcall(function()
+			local prevNamecall
+			prevNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+				local method = getnamecallmethod()
+				if shouldBlockRemote(self, method, ...) then
+					return nil
+				end
+				return prevNamecall(self, ...)
+			end))
+			old_nc = prevNamecall
+			remoteHookState.namecall = true
+		end)
 
-		if ENABLE_INDEX_REMOTE_HOOK then
+		pcall(function()
 			local prevIndex
-			prevIndex = hookmetamethod(game, "__index", newcclosure(noUpvalues(noVirtualize(function(self, key)
+			prevIndex = hookmetamethod(game, "__index", newcclosure(function(self, key)
 				if (key == "FireServer" or key == "InvokeServer") and isTrackedBlockedRemote(self) then
-					return noUpvalues(noVirtualize(function()
+					return function()
 						return nil
-					end))
+					end
 				end
 				return prevIndex(self, key)
-			end))))
+			end))
 			old_idx = prevIndex
 			remoteHookState.index = true
-		end
+		end)
 
 		remoteHookState.installed = remoteHookState.namecall or remoteHookState.index
 	end
@@ -784,13 +700,13 @@
 		end
 
 		pcall(function()
-			o_info = hookfunction(getrenv().debug.info, newcclosure(noUpvalues(function(...)
+			o_info = hookfunction(getrenv().debug.info, newcclosure(function(...)
 				local a, f = ...
 				if x and a == x then
 					return coroutine.yield(coroutine.running())
 				end
 				return o_info(...)
-			end)))
+			end))
 		end)
 	end
 
@@ -818,27 +734,29 @@
 					local killFn = rawget(v, "Kill")
 
 					if typeof(detectedFn) == "function" and not x then
-						x = detectedFn
-						local detectedHookInstalled = pcall(function()
-							-- Keep this callback free of captured locals to satisfy strict hook upvalue checks.
-							hookfunction(x, newcclosure(noUpvalues(function(c, f, n)
+						local okHook = pcall(function()
+							x = detectedFn
+							hookfunction(x, function(c, f, n)
+								if c ~= "_" and d then
+								end
 								return true
-							end)))
+							end)
 						end)
-						if detectedHookInstalled then
+						if okHook then
 							installedDetected = true
 							table.insert(h, detectedFn)
 						end
 					end
 
 					if rawget(v, "Variables") and rawget(v, "Process") and typeof(killFn) == "function" and not y then
-						y = killFn
-						local killHookInstalled = pcall(function()
-							-- Keep this callback free of captured locals to satisfy strict hook upvalue checks.
-							hookfunction(y, newcclosure(noUpvalues(function(f)
-							end)))
+						local okHook = pcall(function()
+							y = killFn
+							hookfunction(y, function(f)
+								if d then
+								end
+							end)
 						end)
-						if killHookInstalled then
+						if okHook then
 							installedKill = true
 							table.insert(h, killFn)
 						end
@@ -874,38 +792,32 @@
 		return (x ~= nil and y ~= nil)
 	end
 
-	-- Run hook bypass only when explicitly enabled (costly under some loaders).
-	if USE_HOOK_BYPASS then
-		runAdonisPriorityBootstrap(12, 0.15)
-	end
+	-- Run Adonis bypass first, before remote/UI startup.
+	runAdonisPriorityBootstrap(12, 0.15)
 
 	local startupOk, startupErr = xpcall(function()
-		if USE_HOOK_BYPASS and not (x and y) then
+		if not (x and y) then
 			runAdonisPriorityBootstrap(8, 0.2)
 		end
-		tryResolveRemotes(true)
-		if USE_HOOK_BYPASS then
-			installRemoteBlockHooks()
-		end
+		tryResolveRemotes()
+		installRemoteBlockHooks()
 
 		pcall(function()
 			setthreadidentity(7)
 		end)
 
-		if USE_HOOK_BYPASS then
-			task.spawn(function()
-				-- Keep Adonis hook healthy if game scripts load late.
-				while getgenv().__CRONIX_RUNTIME_TOKEN == CRONIX_RUNTIME_TOKEN and not (x and y) do
-					task.wait(1.0)
-					installAdonisHooks()
-				end
-			end)
-		end
+		task.spawn(function()
+			-- Keep Adonis hook healthy if game scripts load late.
+			while getgenv().__CRONIX_RUNTIME_TOKEN == CRONIX_RUNTIME_TOKEN and not (x and y) do
+				task.wait(1.0)
+				installAdonisHooks()
+			end
+		end)
 
 		task.spawn(function()
 			while getgenv().__CRONIX_RUNTIME_TOKEN == CRONIX_RUNTIME_TOKEN do
-				task.wait(PERFORMANCE_MODE and 1.8 or 1)
-				tryResolveRemotes(true)
+				task.wait(1)
+				tryResolveRemotes()
 			end
 		end)
 	end, function(err)
@@ -2087,9 +1999,7 @@ end)
 		local boost = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
 			or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
 			or mobileBoostEnabled
-		if ENABLE_FLIGHT_CAMERA_SHAKE then
-			updateFlightBoostVfx(dt, boost)
-		end
+		updateFlightBoostVfx(dt, boost)
 		local moveDirection = getFlightDirection(camera.CFrame, humanoid)
 		local speed = boost and flightBoostSpeed or flightCruiseSpeed
 		local targetVelocity = moveDirection * speed
@@ -2178,60 +2088,61 @@ end)
 		end
 	end
 
-	local ui = {
-		style = {
-			colors = COLORS,
-			brand = BRAND,
-			tweenService = TweenService,
-		},
-		frameMinHeight = 250,
-		frameMaxHeight = 460,
-		contentTop = 154,
-		bottomPadding = 10,
+	local uiStyle = {
+		colors = COLORS,
+		brand = BRAND,
+		tweenService = TweenService,
 	}
-	function ui.createButton(parent, text, height, backgroundColor)
-		return createButton(parent, text, height, backgroundColor, ui.style)
+	local uiCreateButton = function(parent, text, height, backgroundColor)
+		return createButton(parent, text, height, backgroundColor, uiStyle)
 	end
-	function ui.createInput(parent, placeholder, height)
-		return createInput(parent, placeholder, height, ui.style)
+	local uiCreateInput = function(parent, placeholder, height)
+		return createInput(parent, placeholder, height, uiStyle)
 	end
-	function ui.animateButtonPress(button, baseColor)
-		return animateButtonPress(button, baseColor, ui.style)
+	local uiAnimateButtonPress = function(button, baseColor)
+		return animateButtonPress(button, baseColor, uiStyle)
 	end
+
+	local FRAME_MIN_HEIGHT = 250
+	local FRAME_MAX_HEIGHT = 460
+	local CONTENT_TOP = 154
+	local BOTTOM_PADDING = 10
 	local shell = createFlashpointShell({
 		uiName = UI_NAME,
 		titleText = "Cronix - Flashpoint ⚡",
 		disclaimerText = FLASHTIME_DISCLAIMER,
 		frameWidth = FRAME_WIDTH,
-		frameMaxHeight = ui.frameMaxHeight,
-		contentTop = ui.contentTop,
-		bottomPadding = ui.bottomPadding,
+		frameMaxHeight = FRAME_MAX_HEIGHT,
+		contentTop = CONTENT_TOP,
+		bottomPadding = BOTTOM_PADDING,
 		colors = COLORS,
-		createButton = ui.createButton,
+		createButton = uiCreateButton,
 	})
 	if not shell then
 		return
 	end
-	local pageRegistry = createPageRegistry(shell.contentScroller)
-	shell.currentPageIndex = 1
-	shell.uiCollapsed = false
+	local frame = shell.frame
+	local contentScroller = shell.contentScroller
+	local pageRegistry = createPageRegistry(contentScroller)
+	local currentPageIndex = 1
+	local uiCollapsed = false
 
 	function refreshLayout()
-		if shell.uiCollapsed then
+		if uiCollapsed then
 			return
 		end
 
-		local pageName = pageRegistry.pageNames[shell.currentPageIndex]
+		local pageName = pageRegistry.pageNames[currentPageIndex]
 		local layoutRef = pageRegistry.pageLayouts[pageName]
 		local contentHeight = layoutRef and layoutRef.AbsoluteContentSize.Y or 0
-		local desiredFrameHeight = math.clamp(ui.contentTop + contentHeight + ui.bottomPadding, ui.frameMinHeight, ui.frameMaxHeight)
-		local scrollerHeight = desiredFrameHeight - ui.contentTop - ui.bottomPadding
+		local desiredFrameHeight = math.clamp(CONTENT_TOP + contentHeight + BOTTOM_PADDING, FRAME_MIN_HEIGHT, FRAME_MAX_HEIGHT)
+		local scrollerHeight = desiredFrameHeight - CONTENT_TOP - BOTTOM_PADDING
 
-		shell.contentScroller.Size = UDim2.new(1, -20, 0, scrollerHeight)
-		shell.contentScroller.CanvasPosition = Vector2.new(0, 0)
-		shell.contentScroller.CanvasSize = UDim2.fromOffset(0, math.max(contentHeight + 8, scrollerHeight))
+		contentScroller.Size = UDim2.new(1, -20, 0, scrollerHeight)
+		contentScroller.CanvasPosition = Vector2.new(0, 0)
+		contentScroller.CanvasSize = UDim2.fromOffset(0, math.max(contentHeight + 8, scrollerHeight))
 
-		TweenService:Create(shell.frame, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		TweenService:Create(frame, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 			Size = UDim2.fromOffset(FRAME_WIDTH, desiredFrameHeight),
 		}):Play()
 	end
@@ -2242,14 +2153,14 @@ end)
 		elseif index > #pageRegistry.pageNames then
 			index = 1
 		end
-		shell.currentPageIndex = index
+		currentPageIndex = index
 
-		local pageName = pageRegistry.pageNames[shell.currentPageIndex]
+		local pageName = pageRegistry.pageNames[currentPageIndex]
 		for _, name in ipairs(pageRegistry.pageNames) do
 			pageRegistry.pages[name].Visible = name == pageName
 		end
 
-		shell.pageTitleButton.Text = string.format("%s (%d/%d)", pageName, shell.currentPageIndex, #pageRegistry.pageNames)
+		shell.pageTitleButton.Text = string.format("%s (%d/%d)", pageName, currentPageIndex, #pageRegistry.pageNames)
 		task.spawn(refreshLayout)
 	end
 
@@ -2267,11 +2178,11 @@ end)
 	end
 
 	function setupMainPageButtons()
-		local input = ui.createInput(pageRegistry.mainPage, "Speed value:", 32)
+		local input = uiCreateInput(pageRegistry.mainPage, "Speed value:", 32)
 		local lastSave = 0
 		createActionButtonWithHandler(pageRegistry.mainPage, "Apply Speed", 32, {
-			createButton = ui.createButton,
-			animateButtonPress = ui.animateButtonPress,
+			createButton = uiCreateButton,
+			animateButtonPress = uiAnimateButtonPress,
 			colors = COLORS,
 			onClick = function()
 			local now = os.clock()
@@ -2299,8 +2210,8 @@ end)
 
 		local abilitiesClaimed = false
 		createActionButtonWithHandler(pageRegistry.mainPage, "Claim Abilities", 30, {
-			createButton = ui.createButton,
-			animateButtonPress = ui.animateButtonPress,
+			createButton = uiCreateButton,
+			animateButtonPress = uiAnimateButtonPress,
 			colors = COLORS,
 			onClick = function()
 			if abilitiesClaimed then
@@ -2345,8 +2256,8 @@ end)
 		})
 
 		createActionButtonWithHandler(pageRegistry.mainPage, "God Mode", 30, {
-			createButton = ui.createButton,
-			animateButtonPress = ui.animateButtonPress,
+			createButton = uiCreateButton,
+			animateButtonPress = uiAnimateButtonPress,
 			colors = COLORS,
 			onClick = function()
 			if blockWraithDamage then
@@ -2359,8 +2270,8 @@ end)
 		})
 
 		createActionButtonWithHandler(pageRegistry.mainPage, "Flight", 30, {
-			createButton = ui.createButton,
-			animateButtonPress = ui.animateButtonPress,
+			createButton = uiCreateButton,
+			animateButtonPress = uiAnimateButtonPress,
 			colors = COLORS,
 			onClick = function()
 			flightHotkeyEnabled = true
@@ -2381,20 +2292,20 @@ end)
 
 	--[[
 	do
-		local riftButton = ui.createButton(adminAbusePage, "Teleport to vortex rift", 32)
+		local riftButton = uiCreateButton(adminAbusePage, "Teleport to vortex rift", 32)
 		riftButton.MouseButton1Click:Connect(function()
-			ui.animateButtonPress(riftButton, COLORS.Button)
+			uiAnimateButtonPress(riftButton, COLORS.Button)
 			teleportToAdminAbuse("Rift", "Rift TP")
 		end)
 
-		local suitButton = ui.createButton(adminAbusePage, "Teleport to suit", 32)
+		local suitButton = uiCreateButton(adminAbusePage, "Teleport to suit", 32)
 		suitButton.MouseButton1Click:Connect(function()
-			ui.animateButtonPress(suitButton, COLORS.Button)
+			uiAnimateButtonPress(suitButton, COLORS.Button)
 			teleportToAdminAbuse("RiftsRig", "Vortex Suit TP")
 		end)
 
 		local timmyButton = createComingSoonActionButton(farmPage, "Auto Farm (Coming Soon)", "Auto Farm", {
-			createButton = ui.createButton,
+			createButton = uiCreateButton,
 			toast = toast,
 			brand = BRAND,
 		})
@@ -2406,22 +2317,22 @@ end)
 	end
 
 	createComingSoonActionButton(funStuffPage, "Claim Emotes", "Claim Emotes", {
-		createButton = ui.createButton,
+		createButton = uiCreateButton,
 		toast = toast,
 		brand = BRAND,
 	})
 	createComingSoonActionButton(funStuffPage, "Customize Animations", "Customize Animations", {
-		createButton = ui.createButton,
+		createButton = uiCreateButton,
 		toast = toast,
 		brand = BRAND,
 	})
 	createComingSoonActionButton(funStuffPage, "See non- Flashtime players", "See non- Flashtime players", {
-		createButton = ui.createButton,
+		createButton = uiCreateButton,
 		toast = toast,
 		brand = BRAND,
 	})
 	createComingSoonActionButton(funStuffPage, "Claim obtainable Codes", "Claim obtainable Codes", {
-		createButton = ui.createButton,
+		createButton = uiCreateButton,
 		toast = toast,
 		brand = BRAND,
 	})
@@ -2444,8 +2355,8 @@ end)
 		{ label = "Uhh...", value = "AI" },
 		{ label = "Valentines", value = "Valentines" },
 	}, {
-		createButton = ui.createButton,
-		animateButtonPress = ui.animateButtonPress,
+		createButton = uiCreateButton,
+		animateButtonPress = uiAnimateButtonPress,
 		colors = COLORS,
 		onSelected = applyCustomTrail,
 	})
@@ -2464,23 +2375,23 @@ end)
 		{ label = "Sonic", value = "Sonic" },
 		{ label = "Villan", value = "Villain" },
 	}, {
-		createButton = ui.createButton,
-		animateButtonPress = ui.animateButtonPress,
+		createButton = uiCreateButton,
+		animateButtonPress = uiAnimateButtonPress,
 		colors = COLORS,
 		onSelected = applyRunningAnim,
 	})
 
 	addDiscordFooterToPage(pageRegistry.mainPage, {
 		colors = COLORS,
-		createButton = ui.createButton,
-		animateButtonPress = ui.animateButtonPress,
+		createButton = uiCreateButton,
+		animateButtonPress = uiAnimateButtonPress,
 		toast = toast,
 		discordInvite = DISCORD_INVITE,
 	})
 	addDiscordFooterToPage(pageRegistry.farmPage, {
 		colors = COLORS,
-		createButton = ui.createButton,
-		animateButtonPress = ui.animateButtonPress,
+		createButton = uiCreateButton,
+		animateButtonPress = uiAnimateButtonPress,
 		toast = toast,
 		discordInvite = DISCORD_INVITE,
 	})
@@ -2500,47 +2411,47 @@ end)
 	-- })
 	addDiscordFooterToPage(pageRegistry.customTrailsPage, {
 		colors = COLORS,
-		createButton = ui.createButton,
-		animateButtonPress = ui.animateButtonPress,
+		createButton = uiCreateButton,
+		animateButtonPress = uiAnimateButtonPress,
 		toast = toast,
 		discordInvite = DISCORD_INVITE,
 	})
 	addDiscordFooterToPage(pageRegistry.runningPage, {
 		colors = COLORS,
-		createButton = ui.createButton,
-		animateButtonPress = ui.animateButtonPress,
+		createButton = uiCreateButton,
+		animateButtonPress = uiAnimateButtonPress,
 		toast = toast,
 		discordInvite = DISCORD_INVITE,
 	})
 
 	shell.prevPageButton.MouseButton1Click:Connect(function()
-		ui.animateButtonPress(shell.prevPageButton, COLORS.Button)
-		showPage(shell.currentPageIndex - 1)
+		uiAnimateButtonPress(shell.prevPageButton, COLORS.Button)
+		showPage(currentPageIndex - 1)
 	end)
 
 	shell.nextPageButton.MouseButton1Click:Connect(function()
-		ui.animateButtonPress(shell.nextPageButton, COLORS.Button)
-		showPage(shell.currentPageIndex + 1)
+		uiAnimateButtonPress(shell.nextPageButton, COLORS.Button)
+		showPage(currentPageIndex + 1)
 	end)
 
 	function setCollapsed(collapsed)
-		shell.uiCollapsed = collapsed
-		for _, item in ipairs({ shell.disclaimer, shell.pageNav, shell.contentScroller }) do
-			item.Visible = not shell.uiCollapsed
+		uiCollapsed = collapsed
+		for _, item in ipairs({ shell.disclaimer, shell.pageNav, contentScroller }) do
+			item.Visible = not uiCollapsed
 		end
-		shell.collapseButton.Text = shell.uiCollapsed and "+" or "-"
+		shell.collapseButton.Text = uiCollapsed and "+" or "-"
 
 		local targetHeight
-		if shell.uiCollapsed then
+		if uiCollapsed then
 			targetHeight = FRAME_COLLAPSED_HEIGHT
 		else
-			local pageName = pageRegistry.pageNames[shell.currentPageIndex]
+			local pageName = pageRegistry.pageNames[currentPageIndex]
 			local layoutRef = pageRegistry.pageLayouts[pageName]
 			local contentHeight = layoutRef and layoutRef.AbsoluteContentSize.Y or 0
-			targetHeight = math.clamp(ui.contentTop + contentHeight + ui.bottomPadding, ui.frameMinHeight, ui.frameMaxHeight)
+			targetHeight = math.clamp(CONTENT_TOP + contentHeight + BOTTOM_PADDING, FRAME_MIN_HEIGHT, FRAME_MAX_HEIGHT)
 		end
 
-		TweenService:Create(shell.frame, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		TweenService:Create(frame, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 			Size = UDim2.fromOffset(FRAME_WIDTH, targetHeight),
 		}):Play()
 	end
@@ -2571,18 +2482,11 @@ end)
 			refreshMobileFlightButtons = callback
 		end,
 	})
-	if ENABLE_FLIGHT_CAMERA_SHAKE then
-		bindFlightBoostShake()
-	else
-		pcall(function()
-			RunService:UnbindFromRenderStep(FLIGHT_SHAKE_RENDER_STEP)
-		end)
-		clearFlightBoostVfx()
-	end
+	bindFlightBoostShake()
 	bindTimmyManualAttackGuard()
 
 	shell.collapseButton.MouseButton1Click:Connect(function()
-		setCollapsed(not shell.uiCollapsed)
+		setCollapsed(not uiCollapsed)
 	end)
 
 	if getgenv().__CRONIX_FLOAT_ANIM_CONN and getgenv().__CRONIX_FLOAT_ANIM_CONN.Disconnect then
@@ -2592,14 +2496,10 @@ end)
 		if getgenv().__CRONIX_RUNTIME_TOKEN ~= CRONIX_RUNTIME_TOKEN then
 			return
 		end
-
-		if flightEnabled then
-			updateFlightMovement(dt)
-			enforceFloatAnimation()
-		end
-
+		updateFlightMovement(dt)
+		enforceFloatAnimation()
 		local now = os.clock()
-		if refreshMobileFlightButtons and (now - (getgenv().__CRONIX_MOBILE_REFRESH_T or 0) >= (PERFORMANCE_MODE and 0.22 or 0.1)) then
+		if refreshMobileFlightButtons and (now - (getgenv().__CRONIX_MOBILE_REFRESH_T or 0) >= 0.1) then
 			getgenv().__CRONIX_MOBILE_REFRESH_T = now
 			refreshMobileFlightButtons()
 		end

@@ -900,7 +900,7 @@
 		log.Size = UDim2.new(1, 0, 0, 0)
 		log.BackgroundTransparency = 1
 		log.Font = Enum.Font.Gotham
-		log.Text = "Update:\nALL FEATURES ARE FREE!"
+		log.Text = "ALL FEATURES ARE FREE!"
 		log.TextSize = 14
 		log.TextColor3 = BRAND.Muted
 		log.TextWrapped = true
